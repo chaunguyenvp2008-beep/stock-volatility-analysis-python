@@ -2,6 +2,28 @@
 
 Dự án cá nhân 5.5 về NumPy, Pandas và Matplotlib. Bộ dữ liệu gồm 1.205 bản ghi của 5 mã hư cấu BANK, ENERGY, RETAIL, STEEL và TECH trong 241 ngày từ 02/01 đến 04/12/2026. Mọi kết quả chỉ mô tả dữ liệu mô phỏng phục vụ học tập.
 
+## Kết quả trực quan
+
+### Mã nào tăng giá nhiều nhất?
+
+Mỗi mã bắt đầu ở 100 điểm để dễ so sánh. TECH kết thúc ở 155,58 điểm, tương ứng mức tăng **55,58%**, cao nhất trong năm mã.
+
+![Giá đóng cửa chuẩn hóa của năm mã, với TECH dẫn đầu vào cuối kỳ](images/gia_chuan_hoa.png)
+
+### Mã nào biến động mạnh nhất?
+
+STEEL chỉ tăng 4,00% trong kỳ nhưng có mức biến động quy năm cao nhất (**46,05%**). RETAIL có mức biến động thấp nhất (23,71%). Chỉ số này đo độ phân tán của lợi suất ngày.
+
+![Biến động quy năm của năm mã, từ 23,71% ở RETAIL đến 46,05% ở STEEL](images/bien_dong_quy_nam.png)
+
+### Cặp mã nào có tương quan lợi suất cao nhất?
+
+BANK và RETAIL có hệ số tương quan Pearson cao nhất giữa hai mã khác nhau (**0,3644**). Hệ số dương cho thấy xu hướng cùng chiều, dù hai mã vẫn có thể tăng giảm trái chiều trong một phiên.
+
+![Ma trận tương quan lợi suất ngày của năm mã cổ phiếu mô phỏng](images/tuong_quan.png)
+
+Xem thêm [biến động trượt 20 phiên](images/bien_dong_truot_20_ngay.png), [mức sụt giảm từ đỉnh](images/sut_giam.png) và [giá STEEL cùng MA20, MA50](images/gia_ma_STEEL.png).
+
 ## Chạy trong thư mục dự án
 
 CSV đã có sẵn. Với Python 3.12, mở Terminal tại thư mục chứa stock_analysis.py và chạy lần lượt
@@ -36,7 +58,7 @@ Lệnh tùy chọn `python generate_stock_data.py` **ghi đè stock_data.csv**. 
 
 Chương trình so sánh giá đóng cửa, lợi suất ngày, độ lệch chuẩn mẫu quy năm theo căn bậc hai của 252, biến động trượt 20 phiên, sụt giảm từ đỉnh, tương quan Pearson và đường MA20/MA50. Đường đứt nét màu đen ở hình biến động trượt là trung bình cộng của năm mức biến động.
 
-Trên mẫu gốc, TECH tăng 55,58% cả kỳ. STEEL có biến động quy năm cao nhất (46,05%) và mức sụt giảm sâu nhất (−35,04%). Trung bình biến động trượt đạt đỉnh 52,89% ngày 03/04/2026.
+Trên mẫu gốc, STEEL có mức sụt giảm sâu nhất (−35,04%). Trung bình biến động trượt đạt đỉnh 52,89% ngày 03/04/2026.
 
 ## Quy tắc đầu vào
 
