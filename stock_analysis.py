@@ -1,202 +1,199 @@
+"""Phân tích giá đóng cửa của các mã cổ phiếu mô phỏng."""
 from pathlib import Path
+
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import matplotlib.pyplot as plt
 
-# Lấy đúng thư mục chứa file Python để chạy được dù mở terminal ở vị trí khác
 BASE_DIR = Path(__file__).resolve().parent
 DATA_FILE = BASE_DIR / "stock_data.csv"
 IMAGE_DIR = BASE_DIR / "images"
-IMAGE_DIR.mkdir(parents=True, exist_ok=True)
+SO_NGAY_GIAO_DICH = 252
+CUA_SO_TRUOT = 20
+MA_DAI = 50
+COT_GIA = ["Giá mở cửa", "Giá cao nhất", "Giá thấp nhất", "Giá đóng cửa"]
+COT_SO = COT_GIA + ["Khối lượng"]
+CAC_COT = ["Ngày", "Mã CP"] + COT_SO
 
-SO_NGAY_GIAO_DICH = 252   # số ngày giao dịch trung bình trong một năm
-CUA_SO_TRUOT = 20         # cửa sổ 20 ngày cho độ biến động trượt và MA20
 
-pd.set_option("display.width", 200)
-pd.set_option("display.max_columns", None)
-pd.set_option("display.float_format", "{:,.2f}".format)
+def doc_du_lieu(duong_dan):
+    """Đọc CSV và báo lỗi trước khi tính nếu dữ liệu không đủ tin cậy."""
+    df = pd.read_csv(duong_dan, encoding="utf-8-sig", dtype={"Mã CP": "string"})
+    thieu = [cot for cot in CAC_COT if cot not in df.columns]
+    if thieu:
+        raise ValueError("Thiếu cột: " + ", ".join(thieu))
+    df = df[CAC_COT].copy()
+    so_dong = len(df)
+    df["Mã CP"] = df["Mã CP"].str.strip().str.upper()
+    df["Ngày"] = pd.to_datetime(df["Ngày"], format="%Y-%m-%d", errors="coerce")
+    df[COT_SO] = df[COT_SO].apply(pd.to_numeric, errors="coerce")
+    if df.isna().any().any() or df["Mã CP"].eq("").any():
+        raise ValueError("Ô trống, ngày hoặc số sai định dạng trong CSV.")
+    if not np.isfinite(df[COT_SO]).all().all() or (df[COT_SO] <= 0).any().any():
+        raise ValueError("Giá và khối lượng phải là số hữu hạn lớn hơn 0.")
+    if (df["Khối lượng"] % 1 != 0).any():
+        raise ValueError("Khối lượng phải là số nguyên.")
 
-# ------------------------------------------------------------------
-# 1. Đọc và làm sạch dữ liệu
-# ------------------------------------------------------------------
-df = pd.read_csv(DATA_FILE, encoding="utf-8-sig")
-df["Ngày"] = pd.to_datetime(df["Ngày"])
-so_dong_ban_dau = len(df)
+    df = df.drop_duplicates()
+    if df.duplicated(["Ngày", "Mã CP"]).any():
+        raise ValueError("Nhiều bản ghi khác nhau cho cùng ngày và mã cổ phiếu.")
+    mo_dong = df[["Giá mở cửa", "Giá đóng cửa"]]
+    sai_cao = df["Giá cao nhất"] < mo_dong.max(axis=1)
+    sai_thap = df["Giá thấp nhất"] > mo_dong.min(axis=1)
+    if (sai_cao | sai_thap).any():
+        raise ValueError("Giá cao nhất hoặc thấp nhất không hợp lệ.")
 
-df = df.drop_duplicates()
-df = df.dropna()
-df = df.sort_values(["Mã CP", "Ngày"])
+    gia = df.pivot(index="Ngày", columns="Mã CP", values="Giá đóng cửa")
+    gia = gia.sort_index()
+    if gia.isna().any().any():
+        raise ValueError("Thiếu giá của một mã trong ngày quan sát.")
+    if len(gia) < MA_DAI or gia.shape[1] < 2:
+        raise ValueError("Cần ít nhất 50 ngày và 2 mã để tính MA50 và tương quan.")
+    # Lịch riêng của bộ mô phỏng, gồm mọi ngày từ thứ Hai đến thứ Sáu.
+    lich = pd.bdate_range(gia.index.min(), gia.index.max())
+    if not gia.index.equals(lich):
+        raise ValueError("Lịch mô phỏng thiếu ngày làm việc hoặc có ngày cuối tuần.")
+    print(f"Số dòng ban đầu: {so_dong} | Sau làm sạch: {len(df)}")
+    print(f"Số mã cổ phiếu: {gia.shape[1]} | Số ngày quan sát: {len(gia)}")
+    print(f"Giai đoạn: {gia.index.min():%d/%m/%Y} - {gia.index.max():%d/%m/%Y}")
+    return gia
 
-# Kiểm tra tính nhất quán: giá cao nhất phải >= giá mở/đóng, giá thấp nhất phải <= giá mở/đóng
-cao_hop_le = (df["Giá cao nhất"] >= df[["Giá mở cửa", "Giá đóng cửa"]].max(axis=1)).all()
-thap_hop_le = (df["Giá thấp nhất"] <= df[["Giá mở cửa", "Giá đóng cửa"]].min(axis=1)).all()
 
-print("=== KIỂM TRA DỮ LIỆU ===")
-print(f"Số dòng ban đầu: {so_dong_ban_dau} | Sau làm sạch: {len(df)}")
-print(f"Số mã cổ phiếu: {df['Mã CP'].nunique()} | Số ngày giao dịch: {df['Ngày'].nunique()}")
-print(f"Giai đoạn: {df['Ngày'].min():%d/%m/%Y} - {df['Ngày'].max():%d/%m/%Y}")
-print(f"Quan hệ giá cao/thấp hợp lệ: {bool(cao_hop_le and thap_hop_le)}")
+def phan_tich(gia):
+    """Tính theo cột (mỗi mã) và giữ ngày làm chỉ số hàng."""
+    loi_suat = gia.pct_change(fill_method=None).iloc[1:]
+    tong_quan = pd.DataFrame({
+        "Giá đầu kỳ": gia.iloc[0],
+        "Giá cuối kỳ": gia.iloc[-1],
+        "Thay đổi (%)": (gia.iloc[-1] / gia.iloc[0] - 1) * 100,
+        "Đóng cửa cao nhất": gia.max(),
+        "Đóng cửa thấp nhất": gia.min(),
+    }).sort_values("Thay đổi (%)", ascending=False)
+    chuan_hoa = gia / gia.iloc[0] * 100
 
-# ------------------------------------------------------------------
-# 2. Chuyển dữ liệu thành bảng "ngày x mã" để tính toán
-# ------------------------------------------------------------------
-gia = df.pivot(index="Ngày", columns="Mã CP", values="Giá đóng cửa")
+    do_lech = loi_suat.std(ddof=1)
+    he_so = np.sqrt(SO_NGAY_GIAO_DICH)
+    bien_dong = pd.DataFrame({
+        "LS TB ngày (%)": loi_suat.mean() * 100,
+        "Độ lệch chuẩn ngày (%)": do_lech * 100,
+        "Biến động quy năm (%)": do_lech * he_so * 100,
+        "Tỷ lệ ngày tăng (%)": (loi_suat > 0).mean() * 100,
+        "Giảm mạnh nhất (%)": loi_suat.min() * 100,
+        "Tăng mạnh nhất (%)": loi_suat.max() * 100,
+    }).sort_values("Biến động quy năm (%)", ascending=False)
 
-# Lợi suất ngày = (giá hôm nay - giá hôm qua) / giá hôm qua
-loi_suat = gia.pct_change().dropna()
+    cua_so = loi_suat.rolling(CUA_SO_TRUOT)
+    bien_dong_truot = (cua_so.std(ddof=1) * he_so * 100).dropna()
+    trung_binh = bien_dong_truot.mean(axis=1)
 
-# ------------------------------------------------------------------
-# 3. Thống kê tổng quan (Q1)
-# ------------------------------------------------------------------
-tong_quan = pd.DataFrame({
-    "Giá đầu kỳ": gia.iloc[0],
-    "Giá cuối kỳ": gia.iloc[-1],
-    "Thay đổi (%)": (gia.iloc[-1] / gia.iloc[0] - 1) * 100,
-    "Giá cao nhất": gia.max(),
-    "Giá thấp nhất": gia.min(),
-})
-print("\n=== TỔNG QUAN GIÁ ĐÓNG CỬA (VNĐ) ===")
-print(tong_quan.sort_values("Thay đổi (%)", ascending=False))
+    dinh = gia.cummax()
+    sut_giam = (gia / dinh - 1) * 100
+    mdd = pd.DataFrame({
+        "Sụt giảm lớn nhất (%)": sut_giam.min(),
+        "Ngày xảy ra": sut_giam.idxmin().dt.strftime("%d/%m/%Y"),
+    }).sort_values("Sụt giảm lớn nhất (%)")
 
-# ------------------------------------------------------------------
-# 4. Mức độ biến động (Q2)
-# ------------------------------------------------------------------
-bien_dong = pd.DataFrame({
-    "LS TB ngày (%)": loi_suat.mean() * 100,
-    "Độ lệch chuẩn ngày (%)": loi_suat.std() * 100,
-    "Biến động quy năm (%)": loi_suat.std() * np.sqrt(SO_NGAY_GIAO_DICH) * 100,
-    # np.where: ngày tăng = 1, ngày không tăng = 0; trung bình của cột = tỷ lệ ngày tăng
-    "Tỷ lệ ngày tăng (%)": pd.Series(np.where(loi_suat > 0, 1, 0).mean(axis=0) * 100,
-                                      index=loi_suat.columns),
-    "Ngày giảm mạnh nhất (%)": loi_suat.min() * 100,
-    "Ngày tăng mạnh nhất (%)": loi_suat.max() * 100,
-})
-bien_dong = bien_dong.sort_values("Biến động quy năm (%)", ascending=False)
-print("\n=== MỨC ĐỘ BIẾN ĐỘNG ===")
-print(bien_dong)
+    tuong_quan = loi_suat.corr(method="pearson")
+    ma = bien_dong.index[0]
+    ma20 = gia[ma].rolling(CUA_SO_TRUOT).mean()
+    ma50 = gia[ma].rolling(MA_DAI).mean()
+    return {
+        "gia": gia, "loi_suat": loi_suat, "tong_quan": tong_quan,
+        "chuan_hoa": chuan_hoa, "bien_dong": bien_dong,
+        "truot": bien_dong_truot, "trung_binh": trung_binh,
+        "sut_giam": sut_giam, "mdd": mdd, "tuong_quan": tuong_quan,
+        "ma": ma, "ma20": ma20, "ma50": ma50,
+    }
 
-ma_bien_dong_nhat = bien_dong.index[0]
-ma_bien_dong_thap_nhat = bien_dong.index[-1]
 
-# ------------------------------------------------------------------
-# 5. Độ biến động trượt 20 ngày (Q3)
-# ------------------------------------------------------------------
-bien_dong_truot = loi_suat.rolling(CUA_SO_TRUOT).std() * np.sqrt(SO_NGAY_GIAO_DICH) * 100
-bien_dong_truot = bien_dong_truot.dropna()
-print("\n=== ĐỘ BIẾN ĐỘNG TRƯỢT 20 NGÀY (quy năm, %) ===")
-print("Ngày có biến động trượt trung bình cao nhất:",
-      f"{bien_dong_truot.mean(axis=1).idxmax():%d/%m/%Y}",
-      f"({bien_dong_truot.mean(axis=1).max():.2f}%)")
-print("Ngày có biến động trượt trung bình thấp nhất:",
-      f"{bien_dong_truot.mean(axis=1).idxmin():%d/%m/%Y}",
-      f"({bien_dong_truot.mean(axis=1).min():.2f}%)")
+def in_ket_qua(kq):
+    """In bảng với hai chữ số thập phân, không làm tròn dữ liệu gốc."""
+    for ten, khoa in [("GIÁ ĐÓNG CỬA (VNĐ)", "tong_quan"),
+                      ("BIẾN ĐỘNG", "bien_dong"), ("SỤT GIẢM", "mdd"),
+                      ("TƯƠNG QUAN LỢI SUẤT", "tuong_quan")]:
+        print(f"\n=== {ten} ===")
+        print(kq[khoa].to_string(float_format="{:,.2f}".format, na_rep="N/A"))
+    tb = kq["trung_binh"]
+    print(f"Biến động trượt trung bình cao nhất: {tb.max():.2f}% ({tb.idxmax():%d/%m/%Y})")
+    print(f"Biến động trượt trung bình thấp nhất: {tb.min():.2f}% ({tb.idxmin():%d/%m/%Y})")
 
-# ------------------------------------------------------------------
-# 6. Mức sụt giảm lớn nhất - Max Drawdown (Q4)
-# ------------------------------------------------------------------
-dinh_truoc_do = gia.cummax()                 # đỉnh cao nhất đã đạt tính đến từng ngày
-sut_giam = (gia / dinh_truoc_do - 1) * 100   # % thấp hơn đỉnh
-mdd = pd.DataFrame({
-    "Sụt giảm lớn nhất (%)": sut_giam.min(),
-    "Ngày xảy ra": sut_giam.idxmin().dt.strftime("%d/%m/%Y"),
-}).sort_values("Sụt giảm lớn nhất (%)")
-print("\n=== MỨC SỤT GIẢM LỚN NHẤT (MAX DRAWDOWN) ===")
-print(mdd)
 
-# ------------------------------------------------------------------
-# 7. Tương quan giữa các mã (Q5)
-# ------------------------------------------------------------------
-tuong_quan = loi_suat.corr()
-print("\n=== TƯƠNG QUAN LỢI SUẤT NGÀY ===")
-print(tuong_quan)
+def luu_hinh(fig, ten, thu_muc):
+    fig.tight_layout()
+    fig.savefig(thu_muc / ten, dpi=160, facecolor="white")
+    plt.close(fig)
 
-# ------------------------------------------------------------------
-# 8. Vẽ và lưu biểu đồ
-# ------------------------------------------------------------------
-plt.rcParams["axes.grid"] = True
-plt.rcParams["grid.alpha"] = 0.3
 
-# Hình 2: giá đóng cửa chuẩn hóa (đầu kỳ = 100) để so sánh các mã cùng thang đo
-chuan_hoa = gia / gia.iloc[0] * 100
-fig, ax = plt.subplots(figsize=(10, 5))
-for ma in chuan_hoa.columns:
-    ax.plot(chuan_hoa.index, chuan_hoa[ma], label=ma, linewidth=1.6)
-ax.axhline(100, color="gray", linestyle="--", linewidth=1)
-ax.set_title("Giá đóng cửa chuẩn hóa (đầu kỳ = 100)", fontweight="bold")
-ax.set_xlabel("Ngày")
-ax.set_ylabel("Chỉ số (đầu kỳ = 100)")
-ax.legend()
-fig.autofmt_xdate()
-fig.tight_layout()
-fig.savefig(IMAGE_DIR / "gia_chuan_hoa.png", dpi=150)
-plt.close(fig)
+def ve_bieu_do(kq, thu_muc=IMAGE_DIR):
+    """Lưu sáu biểu đồ. Dùng cùng màu cho mỗi mã trên các hình so sánh."""
+    thu_muc.mkdir(parents=True, exist_ok=True)
+    mau = ["#175D97", "#CC6500", "#008068", "#BD3345", "#7242A1"]
+    bang_mau = {ma: mau[i % len(mau)] for i, ma in enumerate(kq["gia"].columns)}
+    cac_hinh = [
+        ("chuan_hoa", "Giá đóng cửa chuẩn hóa", "Điểm", "gia_chuan_hoa.png"),
+        ("truot", "Biến động trượt 20 phiên", "% quy năm", "bien_dong_truot_20_ngay.png"),
+        ("sut_giam", "Sụt giảm so với đỉnh lũy kế", "%", "sut_giam.png"),
+    ]
+    for khoa, tieu_de, don_vi, ten in cac_hinh:
+        bang = kq[khoa]
+        fig, ax = plt.subplots(figsize=(10, 4.8))
+        for ma in bang.columns:
+            ax.plot(bang.index, bang[ma], label=ma, color=bang_mau[ma], lw=1.5)
+        if khoa == "chuan_hoa":
+            ax.axhline(100, color="gray", linestyle="--", lw=1)
+        if khoa == "truot":
+            tb = kq["trung_binh"]
+            ax.plot(tb.index, tb, color="#151B28", ls="--", lw=2, label="Trung bình")
+            ax.scatter(tb.idxmax(), tb.max(), color="black", zorder=5)
+        ax.set(ylabel=don_vi, xlabel="Tháng quan sát")
+        ax.grid(axis="y", alpha=0.23)
+        ax.legend(ncol=3, loc="upper center", bbox_to_anchor=(0.5, 1.22), frameon=False)
+        fig.suptitle(tieu_de, weight="bold", fontsize=15)
+        luu_hinh(fig, ten, thu_muc)
 
-# Hình 3: giá và đường trung bình động MA20, MA50 của mã biến động mạnh nhất
-ma20 = gia[ma_bien_dong_nhat].rolling(20).mean()
-ma50 = gia[ma_bien_dong_nhat].rolling(50).mean()
-fig, ax = plt.subplots(figsize=(10, 5))
-ax.plot(gia.index, gia[ma_bien_dong_nhat], label="Giá đóng cửa", linewidth=1.4)
-ax.plot(ma20.index, ma20, label="MA20", linewidth=1.6)
-ax.plot(ma50.index, ma50, label="MA50", linewidth=1.6)
-ax.set_title(f"Giá và đường trung bình động - {ma_bien_dong_nhat}", fontweight="bold")
-ax.set_xlabel("Ngày")
-ax.set_ylabel("VNĐ")
-ax.legend()
-fig.autofmt_xdate()
-fig.tight_layout()
-fig.savefig(IMAGE_DIR / f"gia_ma_{ma_bien_dong_nhat}.png", dpi=150)
-plt.close(fig)
+    bien_dong = kq["bien_dong"]
+    fig, ax = plt.subplots(figsize=(9, 4))
+    cot = ax.bar(bien_dong.index, bien_dong["Biến động quy năm (%)"],
+                 color=[bang_mau[ma] for ma in bien_dong.index], width=0.62)
+    ax.bar_label(cot, fmt="%.2f", padding=4)
+    ax.margins(y=0.16)
+    ax.set(ylabel="%", title="Biến động quy năm theo mã cổ phiếu")
+    luu_hinh(fig, "bien_dong_quy_nam.png", thu_muc)
 
-# Hình 4: biến động quy năm của từng mã
-fig, ax = plt.subplots(figsize=(8, 5))
-ax.bar(bien_dong.index, bien_dong["Biến động quy năm (%)"])
-ax.set_title("Biến động quy năm theo mã cổ phiếu", fontweight="bold")
-ax.set_xlabel("Mã cổ phiếu")
-ax.set_ylabel("%")
-fig.tight_layout()
-fig.savefig(IMAGE_DIR / "bien_dong_quy_nam.png", dpi=150)
-plt.close(fig)
+    tuong_quan = kq["tuong_quan"]
+    fig, ax = plt.subplots(figsize=(7, 5))
+    anh = ax.imshow(tuong_quan, cmap="RdBu_r", vmin=-1, vmax=1)
+    ax.set_xticks(range(len(tuong_quan)), tuong_quan.columns)
+    ax.set_yticks(range(len(tuong_quan)), tuong_quan.index)
+    for (i, j), r in np.ndenumerate(tuong_quan.to_numpy()):
+        nhan = f"{r:.2f}" if np.isfinite(r) else "N/A"
+        ax.text(j, i, nhan, ha="center", va="center",
+                color="white" if abs(r) > 0.65 else "black", fontsize=12)
+    fig.colorbar(anh, ax=ax)
+    luu_hinh(fig, "tuong_quan.png", thu_muc)
 
-# Hình 5: độ biến động trượt 20 ngày theo thời gian
-fig, ax = plt.subplots(figsize=(10, 5))
-for ma in bien_dong_truot.columns:
-    ax.plot(bien_dong_truot.index, bien_dong_truot[ma], label=ma, linewidth=1.5)
-ax.set_title("Độ biến động trượt 20 ngày (quy năm)", fontweight="bold")
-ax.set_xlabel("Ngày")
-ax.set_ylabel("%")
-ax.legend()
-fig.autofmt_xdate()
-fig.tight_layout()
-fig.savefig(IMAGE_DIR / "bien_dong_truot_20_ngay.png", dpi=150)
-plt.close(fig)
+    ma = kq["ma"]
+    fig, ax = plt.subplots(figsize=(10, 4.6))
+    ax.plot(kq["gia"][ma], label="Giá đóng cửa", color=mau[0], lw=1.6)
+    ax.plot(kq["ma20"], label="MA20", color=mau[1], lw=2)
+    ax.plot(kq["ma50"], label="MA50", color=mau[2], lw=2)
+    ax.set(ylabel="VNĐ", title=f"Giá đóng cửa và trung bình động của {ma}")
+    ax.grid(axis="y", alpha=0.23)
+    ax.legend(loc="upper left", ncol=3)
+    ten_ma = "".join(c if c.isalnum() else "_" for c in ma)
+    luu_hinh(fig, f"gia_ma_{ten_ma}.png", thu_muc)
 
-# Hình 6: mức sụt giảm so với đỉnh theo thời gian
-fig, ax = plt.subplots(figsize=(10, 5))
-for ma in sut_giam.columns:
-    ax.plot(sut_giam.index, sut_giam[ma], label=ma, linewidth=1.5)
-ax.set_title("Mức sụt giảm so với đỉnh (Drawdown)", fontweight="bold")
-ax.set_xlabel("Ngày")
-ax.set_ylabel("%")
-ax.legend()
-fig.autofmt_xdate()
-fig.tight_layout()
-fig.savefig(IMAGE_DIR / "sut_giam.png", dpi=150)
-plt.close(fig)
 
-# Hình 7: ma trận tương quan lợi suất ngày
-fig, ax = plt.subplots(figsize=(6.5, 5.5))
-anh = ax.imshow(tuong_quan.values, cmap="coolwarm", vmin=-1, vmax=1)
-ax.set_xticks(range(len(tuong_quan.columns)), tuong_quan.columns)
-ax.set_yticks(range(len(tuong_quan.index)), tuong_quan.index)
-for i in range(len(tuong_quan)):
-    for j in range(len(tuong_quan)):
-        ax.text(j, i, f"{tuong_quan.values[i, j]:.2f}", ha="center", va="center")
-ax.grid(False)
-ax.set_title("Tương quan lợi suất ngày giữa các mã", fontweight="bold")
-fig.colorbar(anh, ax=ax)
-fig.tight_layout()
-fig.savefig(IMAGE_DIR / "tuong_quan.png", dpi=150)
-plt.close(fig)
+def main():
+    gia = doc_du_lieu(DATA_FILE)
+    kq = phan_tich(gia)
+    in_ket_qua(kq)
+    ve_bieu_do(kq)
+    print("Đã lưu 6 biểu đồ vào thư mục images/.")
 
-print(f"\nĐã lưu biểu đồ vào: {IMAGE_DIR}")
-print("Chương trình chạy hoàn tất.")
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError) as loi:
+        raise SystemExit(f"Không thể hoàn thành phân tích. {loi}")
